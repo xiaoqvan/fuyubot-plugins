@@ -50,6 +50,7 @@ Windows 用 `.dll`，Linux / Android 用 `.so`，macOS 用 `.dylib`。启动后�
 | `scale` | number | 输出倍率，`2.0` 约等于高清屏 |
 | `dark` | boolean | 深色底，同时影响 `prefers-color-scheme` |
 | `transparent` | boolean | 透明底，只对 PNG 有意义 |
+| `padding` | integer | 单次请求的 body 内边距（CSS px，0～200）；不传则用插件配置 |
 | `auto_height` | boolean | 高度按内容撑开 |
 | `format` | string | `png` / `jpg`（也认 `jpeg`），省略则用配置里的默认值 |
 

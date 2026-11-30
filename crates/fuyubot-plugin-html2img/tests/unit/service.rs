@@ -98,6 +98,20 @@ fn vue_template_is_rendered_with_data() {
 }
 
 #[test]
+fn render_input_accepts_padding_override() {
+    let input: RenderInput = serde_json::from_value(json!({
+        "html": "<p>x</p>",
+        "padding": 0
+    }))
+    .expect("应能解析 padding");
+    assert_eq!(input.padding, Some(0));
+
+    let input: RenderInput =
+        serde_json::from_value(json!({ "html": "<p>x</p>" })).expect("缺省 padding 应合法");
+    assert_eq!(input.padding, None);
+}
+
+#[test]
 fn plain_html_is_left_untouched() {
     let input = RenderInput {
         html: "<p>{{ title }}</p>".to_owned(),

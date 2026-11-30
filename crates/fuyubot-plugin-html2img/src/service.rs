@@ -230,6 +230,8 @@ struct RenderInput {
     scale: Option<f32>,
     dark: Option<bool>,
     transparent: Option<bool>,
+    /// 单次请求的 body 内边距；不传则用插件配置。
+    padding: Option<u32>,
     auto_height: Option<bool>,
     /// `true` 时把 `html` 当 Vue 模板编译（用 `data` 渲染），默认 `false`。
     vue: Option<bool>,
@@ -329,6 +331,9 @@ fn run_render(shared: &Shared, input: RenderInput) -> *const c_char {
     }
     if let Some(transparent) = input.transparent {
         request.transparent = transparent;
+    }
+    if let Some(padding) = input.padding {
+        request.padding = padding.min(200);
     }
     if let Some(auto_height) = input.auto_height {
         request.auto_height = auto_height;

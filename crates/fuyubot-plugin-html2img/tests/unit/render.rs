@@ -66,6 +66,13 @@ fn dark_and_transparent_change_background() {
 }
 
 #[test]
+fn zero_padding_removes_fragment_inset() {
+    let mut request = request("<p>x</p>");
+    request.padding = 0;
+    assert!(base_style(&request).contains("padding:0px"));
+}
+
+#[test]
 fn concurrent_renders_are_safe() {
     // 服务方法可能被多个插件同时调用；Stylo 的全局线程池在并发
     // Parallel 遍历时会 panic，所以 render() 固定用 StyleThreading::Sequential。
