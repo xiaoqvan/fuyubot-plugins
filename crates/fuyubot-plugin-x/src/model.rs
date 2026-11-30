@@ -60,6 +60,44 @@ impl Media {
     }
 }
 
+/// X 官方名称下方的 PCF 身份标签。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PcfLabel {
+    Parody,
+    Commentary,
+    Fan,
+}
+
+impl PcfLabel {
+    pub fn text(self) -> &'static str {
+        match self {
+            Self::Parody => "戏仿账号",
+            Self::Commentary => "评论账号",
+            Self::Fan => "粉丝账号",
+        }
+    }
+
+    fn from_text(value: &str) -> Option<Self> {
+        let value = value.trim();
+        if value.eq_ignore_ascii_case("Parody") {
+            Some(Self::Parody)
+        } else if value.eq_ignore_ascii_case("Commentary") {
+            Some(Self::Commentary)
+        } else if value.eq_ignore_ascii_case("Fan") {
+            Some(Self::Fan)
+        } else {
+            None
+        }
+    }
+
+    fn from_value(value: &Value) -> Option<Self> {
+        match value {
+            Value::String(text) => Self::from_text(text),
+            _ => None,
+        }
+    }
+}
+
 /// 作者信息。
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Author {
@@ -67,6 +105,8 @@ pub struct Author {
     pub screen_name: String,
     pub avatar_url: String,
     pub verified: bool,
+    /// Parody / Commentary / Fan；接口没给时不猜测。
+    pub pcf_label: Option<PcfLabel>,
 }
 
 /// 互动数据，卡片底部那一排数字。
@@ -122,6 +162,8 @@ pub struct Post {
     /// 推文自带的媒体（`media.all`：普通图片 / 视频 / GIF）。
     pub media: Vec<Media>,
     pub metrics: Metrics,
+    /// `tweet.quote`；只展开一层，避免引用套引用把卡片撑得无限长。
+    pub quoted: Option<Box<Post>>,
 }
 
 impl Post {
@@ -242,6 +284,10 @@ pub fn from_api(json: &Value) -> Result<Post, String> {
 
 /// 把 `tweet` 对象解成 [`Post`]（测试直接喂这一段）。
 pub fn from_tweet(tweet: &Value) -> Result<Post, String> {
+    from_tweet_depth(tweet, 0)
+}
+
+fn from_tweet_depth(tweet: &Value, quote_depth: u8) -> Result<Post, String> {
     // 墓志铭（帖子被删 / 被保护）：`{"__typename":"TweetTombstone",…}` 不是正常形状。
     if let Some(kind) = tweet.get("__typename").and_then(Value::as_str)
         && kind == "TweetTombstone"
@@ -287,10 +333,23 @@ pub fn from_tweet(tweet: &Value) -> Result<Post, String> {
         .unwrap_or_default();
     let metrics = Metrics {
         replies: count(tweet, "replies"),
-        retweets: count(tweet, "retweets"),
+        retweets: count(tweet, "retweets").max(count(tweet, "reposts")),
         likes: count(tweet, "likes"),
         bookmarks: count(tweet, "bookmarks"),
         views: count(tweet, "views"),
+    };
+    let quoted = if quote_depth == 0 {
+        ["quote", "quoted_tweet", "quoted_status"]
+            .iter()
+            .find_map(|key| {
+                tweet
+                    .get(*key)
+                    .filter(|value| value.is_object())
+                    .and_then(|value| from_tweet_depth(value, quote_depth + 1).ok())
+            })
+            .map(Box::new)
+    } else {
+        None
     };
 
     Ok(Post {
@@ -304,6 +363,7 @@ pub fn from_tweet(tweet: &Value) -> Result<Post, String> {
         article,
         media,
         metrics,
+        quoted,
     })
 }
 
@@ -350,7 +410,14 @@ fn author_of(node: Option<&Value>) -> Author {
             .and_then(Value::as_bool)
             .or_else(|| node.get("verified").and_then(Value::as_bool))
             .unwrap_or(false),
+        pcf_label: pcf_label_of(node),
     }
+}
+
+fn pcf_label_of(node: &Value) -> Option<PcfLabel> {
+    ["parody_commentary_fan_label", "parodyCommentaryFanLabel"]
+        .iter()
+        .find_map(|key| node.get(*key).and_then(PcfLabel::from_value))
 }
 
 fn article_of(node: &Value) -> Option<Article> {

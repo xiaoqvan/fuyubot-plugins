@@ -163,8 +163,14 @@ pub async fn fetch(rt: &Runtime, link: &Link) -> Result<Post, String> {
     model::from_api(&json)
 }
 
-/// 处理一条链接：解析 → 发送 → 总结日志。失败时把原因贴回聊天（用户看不到宿主日志）。
-async fn handle(rt: Arc<Runtime>, chat_id: i64, link: Link) {
+/// 处理一条链接：解析 → 发送 → 总结日志。失败时把原因贴回聊天。
+async fn handle(
+    rt: Arc<Runtime>,
+    chat_id: i64,
+    link: Link,
+    trigger_message_id: i64,
+    sender_user_id: Option<i64>,
+) {
     let post = match fetch(&rt, &link).await {
         Ok(post) => post,
         Err(error) => {
@@ -172,6 +178,21 @@ async fn handle(rt: Arc<Runtime>, chat_id: i64, link: Link) {
             rt.say(chat_id, &format!("❌ 解析失败：{error}")).await;
             return;
         }
+    };
+    let reply_to_message_id = if let Some(user_id) = sender_user_id {
+        let is_bot = rt
+            .invoke_op(
+                "getUser",
+                serde_json::json!({ "user_id": user_id }),
+                rt.config.send_timeout_ms,
+            )
+            .await
+            .ok()
+            .and_then(|user| user.get("is_bot").and_then(Value::as_bool))
+            .unwrap_or(false);
+        is_bot.then_some(trigger_message_id)
+    } else {
+        None
     };
     let media = post.media_for_send().len();
     crate::log::info(&format!(
@@ -184,7 +205,7 @@ async fn handle(rt: Arc<Runtime>, chat_id: i64, link: Link) {
         },
         media
     ));
-    match send::deliver(&rt, &post, chat_id).await {
+    match send::deliver(&rt, &post, chat_id, reply_to_message_id).await {
         Ok(stats) => crate::log::info(&format!("已发送：{}", stats.summary())),
         Err(error) => {
             crate::log::warn(&format!("发送失败：{error}"));
@@ -233,12 +254,15 @@ use serde_json::Value;
 
 use crate::simplify::{self, Command};
 
-/// 一条待判断的消息（只带用得上的那几个字段）。
+/// 一条待判断的消息（只带用得着的那些字段）。
 #[derive(Debug, Clone)]
 pub struct Message {
+    pub id: i64,
     pub chat_id: i64,
     pub text: String,
     pub is_outgoing: bool,
+    /// messageSenderUser 的 user_id；频道 / 自己账号等身份没有这个字段。
+    pub sender_user_id: Option<i64>,
     /// 发送者是频道（messageSenderChat）——群里匿名频道马甲也满足这一点。
     pub sender_is_chat: bool,
     /// 这条消息是转发的。
@@ -305,23 +329,25 @@ extern "C-unwind" fn trampoline(user_data: *mut c_void, payload: *const c_char) 
     0
 }
 
-/// 从 updateNewMessage 的负载里取出用得上的字段。
-///
-/// 字段路径照真 td_api.tl：updateNewMessage.message → content:messageText →
-/// text:formattedText → text:string。
+/// 从 updateNewMessage 的负载里取出用得着的字段。
 fn message_of(update: &Value) -> Option<Message> {
     let message = update.get("message")?;
-    let chat_id = message.get("chat_id")?.as_i64()?;
+    let id = message.get("id").and_then(Value::as_i64)?;
+    let chat_id = message.get("chat_id").and_then(Value::as_i64)?;
     let is_channel_post = simplify::channel_post_of(message);
     let is_outgoing = message
         .get("is_outgoing")
         .and_then(Value::as_bool)
         .unwrap_or(false);
-    let sender_is_chat = message
-        .get("sender_id")
+    let sender = message.get("sender_id");
+    let sender_is_chat = sender
         .and_then(|sender| sender.get("@type"))
         .and_then(Value::as_str)
         == Some("messageSenderChat");
+    let sender_user_id = sender
+        .filter(|sender| sender.get("@type").and_then(Value::as_str) == Some("messageSenderUser"))
+        .and_then(|sender| sender.get("user_id"))
+        .and_then(Value::as_i64);
     let is_forwarded = message.get("forward_info").is_some();
     // 只认文本消息：图片 / 投票 / 贴纸这类没有可解析的正文。
     let text = message
@@ -335,9 +361,11 @@ fn message_of(update: &Value) -> Option<Message> {
         return None;
     }
     Some(Message {
+        id,
         chat_id,
         text: text.to_owned(),
         is_outgoing,
+        sender_user_id,
         sender_is_chat,
         is_forwarded,
         is_channel_post,
@@ -347,6 +375,8 @@ fn message_of(update: &Value) -> Option<Message> {
 
 /// 分流：/x 命令 → 命令分支；否则（开着自动识别时）扫链接。
 fn dispatch(rt: &Arc<Runtime>, message: &Message) {
+    let trigger_message_id = message.id;
+    let sender_user_id = message.sender_user_id;
     if let Some(command) = &message.command {
         if !command.is(COMMAND) {
             return;
@@ -359,7 +389,9 @@ fn dispatch(rt: &Arc<Runtime>, message: &Message) {
         match link_of(&command.args).or_else(|| link_of(&command.text)) {
             Some(link) => {
                 let rt = Arc::clone(rt);
-                rt.submit(move |rt| async move { handle(rt, chat_id, link).await });
+                rt.submit(move |rt| async move {
+                    handle(rt, chat_id, link, trigger_message_id, sender_user_id).await
+                });
             }
             None => {
                 let rt = Arc::clone(rt);
@@ -390,7 +422,9 @@ fn dispatch(rt: &Arc<Runtime>, message: &Message) {
     };
     let chat_id = message.chat_id;
     let rt = Arc::clone(rt);
-    rt.submit(move |rt| async move { handle(rt, chat_id, link).await });
+    rt.submit(move |rt| async move {
+        handle(rt, chat_id, link, trigger_message_id, sender_user_id).await
+    });
 }
 
 #[cfg(test)]

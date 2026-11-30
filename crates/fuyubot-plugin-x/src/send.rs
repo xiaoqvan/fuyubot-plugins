@@ -1,6 +1,6 @@
 //! 发送：X 风格卡片 / 相册（每组最多 10 个）/ 单条媒体 / 文字消息。
 //!
-//! 有图片或视频的帖子优先出卡片（最多两张预览，视频只画封面，配文只放原链接）；
+//! 有图片或视频的帖子优先出卡片（多图横向预览，视频只画封面，不再附加文字配文）；
 //! 卡片关闭、没有 html2img 或出图失败时，才走下面的相册 / 单条媒体流程。
 //!
 //! ## 相册的分组规则
@@ -92,12 +92,17 @@ impl Stats {
     }
 }
 
-/// 把一条解析结果发进会话（一律新发，不引用原消息）。
-pub async fn deliver(rt: &Runtime, post: &Post, chat_id: i64) -> Result<Stats, SendError> {
+/// 把一条解析结果发进会话；bot 触发时可回复原消息。
+pub async fn deliver(
+    rt: &Runtime,
+    post: &Post,
+    chat_id: i64,
+    reply_to_message_id: Option<i64>,
+) -> Result<Stats, SendError> {
     let config = &rt.config;
-    let mut media = post.media_for_send();
+    let mut media = delivery_media(post);
 
-    // 有图 / 视频的帖子也出卡片：图上最多两张，视频只画封面，配文只留原链接。
+    // 有图 / 视频的帖子也出卡片：多图按 X 的横向行排版，视频只画封面，不附加文字配文。
     // 没有可画的封面（比如视频没有缩略图）时保持原来的发送方式；渲染失败也回退。
     let has_preview = media.iter().take(2).any(|item| {
         if item.is_video() || item.gif {
@@ -107,7 +112,7 @@ pub async fn deliver(rt: &Runtime, post: &Post, chat_id: i64) -> Result<Stats, S
         }
     });
     if config.image_card && has_preview && rt.image_service_available() {
-        match deliver_card(rt, post, chat_id).await {
+        match deliver_card(rt, post, chat_id, reply_to_message_id).await {
             Ok(stats) => return Ok(stats),
             Err(error) => crate::log::warn(&format!("发卡片失败：{error}；改发原帖内容")),
         }
@@ -123,7 +128,7 @@ pub async fn deliver(rt: &Runtime, post: &Post, chat_id: i64) -> Result<Stats, S
         media.truncate(config.max_media);
     }
     if media.is_empty() {
-        return deliver_text(rt, post, chat_id).await;
+        return deliver_text(rt, post, chat_id, reply_to_message_id).await;
     }
 
     let mut stats = Stats::default();
@@ -133,7 +138,10 @@ pub async fn deliver(rt: &Runtime, post: &Post, chat_id: i64) -> Result<Stats, S
     // 正文：长文总是单独发；普通推文只在正文装不进标题（1024）时才单独发。
     if config.send_text && (long_form || caption_truncated) {
         for message in render::messages(post, config) {
-            match rt.send_html(chat_id, &message).await {
+            match rt
+                .send_html_with_reply(chat_id, &message, reply_to_message_id)
+                .await
+            {
                 Ok(_) => stats.texts += 1,
                 Err(error) => {
                     crate::log::warn(&format!("发正文失败：{error}"));
@@ -157,7 +165,8 @@ pub async fn deliver(rt: &Runtime, post: &Post, chat_id: i64) -> Result<Stats, S
             groups,
             chunk.len()
         ));
-        let (sent, failed, album) = send_chunk(rt, chat_id, chunk, caption).await;
+        let (sent, failed, album) =
+            send_chunk(rt, chat_id, chunk, caption, reply_to_message_id).await;
         stats.media += sent;
         stats.failed += failed;
         if album {
@@ -174,8 +183,18 @@ pub async fn deliver(rt: &Runtime, post: &Post, chat_id: i64) -> Result<Stats, S
     Ok(stats)
 }
 
+/// 卡片关闭或渲染失败时，主帖媒体后追加一层引用帖媒体。
+/// 不合并进 Post::media_for_send，避免主帖媒体区把引用图再画一遍。
+fn delivery_media(post: &Post) -> Vec<crate::model::Media> {
+    let mut media = post.media_for_send();
+    if let Some(quoted) = post.quoted.as_deref() {
+        media.extend(quoted.media_for_send());
+    }
+    media
+}
+
 /// 卡片底部署名：当前 bot 的用户名 + 插件标识；没登录时只写插件。
-const FOOTER_PLUGIN: &str = "fuyubot_plugin.xiaoqvan.x";
+const FOOTER_PLUGIN: &str = "fuyubot_plugin.xiaoqvan.x • by FxEmbed";
 
 static AVATAR_CACHE: Mutex<Option<(i64, String)>> = Mutex::new(None);
 
@@ -301,13 +320,13 @@ async fn card_footer(rt: &Runtime) -> (String, Option<String>) {
     (text, avatar)
 }
 
-/// 渲染卡片前按需机翻；谷歌不通就不带译文，不影响出图。
+/// 渲染卡片前默认请求 FxTwitter / Grok 中文译文；失败不影响出图。
 async fn card_html(rt: &Runtime, post: &Post) -> String {
     let translation = if crate::translate::needs(post) {
-        match crate::translate::to_chinese(&rt.http, post.translation_text()).await {
+        match crate::translate::to_chinese(&rt.http, &rt.config, post).await {
             Ok(text) => Some(text),
             Err(error) => {
-                crate::log::debug(&format!("谷歌翻译失败：{error}"));
+                crate::log::debug(&format!("FxTwitter 翻译失败：{error}"));
                 None
             }
         }
@@ -325,15 +344,22 @@ async fn card_html(rt: &Runtime, post: &Post) -> String {
     )
 }
 
-/// 整条帖子渲染成一张卡片发出去；配文只有原文链接。
-async fn deliver_card(rt: &Runtime, post: &Post, chat_id: i64) -> Result<Stats, SendError> {
+/// 整条帖子渲染成一张卡片发出去；不再附加文字配文。
+async fn deliver_card(
+    rt: &Runtime,
+    post: &Post,
+    chat_id: i64,
+    reply_to_message_id: Option<i64>,
+) -> Result<Stats, SendError> {
     let config = &rt.config;
     let html = card_html(rt, post).await;
     let path = rt.render_card(html).await.map_err(SendError)?;
     let params = SendMessageParams {
         media: Some(Media::photo(InputFile::local(path.as_str())).size(0, 0)),
-        text: Some(Text::html(render::card_caption(post))),
+        text: None,
         timeout_ms: config.send_timeout_ms,
+        reply_to_message_id,
+        reply_markup: reply_to_message_id.map(|_| instant_preview_markup(post)),
     };
     let render = |text: &Text| simplify::text_json(text);
     let args = simplify::send_params(chat_id, &params, &render);
@@ -346,6 +372,21 @@ async fn deliver_card(rt: &Runtime, post: &Post, chat_id: i64) -> Result<Stats, 
     })
 }
 
+fn instant_preview_url(post: &Post) -> String {
+    format!("https://i.fxtwitter.com/user/status/{}", post.id)
+}
+
+fn instant_preview_markup(post: &Post) -> serde_json::Value {
+    serde_json::json!({
+        "@type": "replyMarkupInlineKeyboard",
+        "rows": [[{
+            "@type": "inlineKeyboardButton",
+            "text": "即时预览",
+            "url": instant_preview_url(post),
+        }]],
+    })
+}
+
 /// 发一组：1 个走单条消息，2..=10 个走相册。
 ///
 /// 返回 (成功个数, 失败个数, 是不是相册消息)。
@@ -354,12 +395,13 @@ async fn send_chunk(
     chat_id: i64,
     chunk: &[PostMedia],
     caption: Option<&str>,
+    reply_to_message_id: Option<i64>,
 ) -> (usize, usize, bool) {
     if chunk.is_empty() {
         return (0, 0, false);
     }
     if chunk.len() == 1 {
-        let (sent, failed) = send_one(rt, chat_id, &chunk[0], caption).await;
+        let (sent, failed) = send_one(rt, chat_id, &chunk[0], caption, reply_to_message_id).await;
         return (sent, failed, false);
     }
 
@@ -368,6 +410,7 @@ async fn send_chunk(
         medias: chunk.iter().map(remote_media).collect(),
         caption: caption.map(Text::html),
         timeout_ms: timeout,
+        reply_to_message_id,
     };
     let render = |text: &Text| simplify::text_json(text);
     let args = simplify::album_params(chat_id, &params, &render);
@@ -385,7 +428,8 @@ async fn send_chunk(
             let mut sent = 0;
             let mut failed = 0;
             for item in chunk {
-                let (one_sent, one_failed) = send_one(rt, chat_id, item, None).await;
+                let (one_sent, one_failed) =
+                    send_one(rt, chat_id, item, None, reply_to_message_id).await;
                 sent += one_sent;
                 failed += one_failed;
             }
@@ -400,8 +444,17 @@ async fn send_one(
     chat_id: i64,
     media: &PostMedia,
     caption: Option<&str>,
+    reply_to_message_id: Option<i64>,
 ) -> (usize, usize) {
-    match send_single(rt, chat_id, remote_media(media), caption).await {
+    match send_single(
+        rt,
+        chat_id,
+        remote_media(media),
+        caption,
+        reply_to_message_id,
+    )
+    .await
+    {
         Ok(()) => return (1, 0),
         Err(error) => crate::log::warn(&format!(
             "直链发送失败：{error}（{}），改为下载后发送",
@@ -415,7 +468,14 @@ async fn send_one(
             return (0, 1);
         }
     };
-    let result = send_single(rt, chat_id, local_media(media, &path), caption).await;
+    let result = send_single(
+        rt,
+        chat_id,
+        local_media(media, &path),
+        caption,
+        reply_to_message_id,
+    )
+    .await;
     // 发完就删：这只是一次性的中转文件。
     let _ = tokio::fs::remove_file(&path).await;
     match result {
@@ -433,12 +493,15 @@ async fn send_single(
     chat_id: i64,
     media: Media,
     caption: Option<&str>,
+    reply_to_message_id: Option<i64>,
 ) -> Result<(), String> {
     let timeout = rt.config.send_timeout_ms;
     let params = SendMessageParams {
         media: Some(media),
         text: caption.map(Text::html),
         timeout_ms: timeout,
+        reply_to_message_id,
+        reply_markup: None,
     };
     let render = |text: &Text| simplify::text_json(text);
     let args = simplify::send_params(chat_id, &params, &render);
@@ -491,7 +554,12 @@ fn build_media(media: &PostMedia, file: InputFile) -> Media {
 }
 
 /// 没有媒体时：纯文本文章出卡片，其余（以及出图失败）发文字。
-async fn deliver_text(rt: &Runtime, post: &Post, chat_id: i64) -> Result<Stats, SendError> {
+async fn deliver_text(
+    rt: &Runtime,
+    post: &Post,
+    chat_id: i64,
+    reply_to_message_id: Option<i64>,
+) -> Result<Stats, SendError> {
     let config = &rt.config;
     let mut stats = Stats::default();
 
@@ -506,11 +574,12 @@ async fn deliver_text(rt: &Runtime, post: &Post, chat_id: i64) -> Result<Stats, 
             let html = card_html(rt, post).await;
             match rt.render_card(html).await {
                 Ok(path) => {
-                    let (caption, _) = render::caption(post, render::CAPTION_LIMIT);
                     let params = SendMessageParams {
                         media: Some(Media::photo(InputFile::local(path.as_str())).size(0, 0)),
-                        text: Some(Text::html(caption)),
+                        text: None,
                         timeout_ms: config.send_timeout_ms,
+                        reply_to_message_id,
+                        reply_markup: reply_to_message_id.map(|_| instant_preview_markup(post)),
                     };
                     let render = |text: &Text| simplify::text_json(text);
                     let args = simplify::send_params(chat_id, &params, &render);
@@ -551,7 +620,10 @@ async fn deliver_text(rt: &Runtime, post: &Post, chat_id: i64) -> Result<Stats, 
     }
 
     for message in render::messages(post, config) {
-        match rt.send_html(chat_id, &message).await {
+        match rt
+            .send_html_with_reply(chat_id, &message, reply_to_message_id)
+            .await
+        {
             Ok(_) => stats.texts += 1,
             Err(error) => {
                 crate::log::warn(&format!("发文字失败：{error}"));

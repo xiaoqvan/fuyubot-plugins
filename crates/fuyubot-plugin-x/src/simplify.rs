@@ -524,15 +524,14 @@ fn put_some(object: &mut Map<String, Value>, key: &str, value: Option<Value>) {
 
 // ── 参数结构体 ────────────────────────────────────────────────────
 
-/// `sendMessage` 的参数。`text` 与 `media` 二选一；都填就是「媒体 + 标题」。
-///
-/// ⚠️ 刻意**不带 `reply_to`**：用户要求不引用/不回复原消息，所以这里连字段都不留，
-/// 构造出来的请求里永远不会出现 `inputMessageReplyToMessage`。
+/// sendMessage 的参数。text 与 media 二选一；都填就是媒体加标题。
 #[derive(Debug, Clone, Default)]
 pub struct SendMessageParams {
     pub text: Option<Text>,
     pub media: Option<Media>,
     pub timeout_ms: u64,
+    pub reply_to_message_id: Option<i64>,
+    pub reply_markup: Option<Value>,
 }
 
 impl SendMessageParams {
@@ -553,17 +552,17 @@ impl SendMessageParams {
     }
 }
 
-/// `sendMessageAlbum` 的参数（2–10 项，只有音频/文档/图片/视频能组成相册）。
+/// sendMessageAlbum 的参数（2–10 项，只有音频/文档/图片/视频能组成相册）。
 ///
-/// ⚠️ **相册没有 `reply_markup`**：真签名是
-/// `sendMessageAlbum chat_id topic_id reply_to options input_message_contents`。
+/// 相册支持 reply_to，但没有 reply_markup。
 #[derive(Debug, Clone)]
 pub struct SendAlbumParams {
     pub medias: Vec<Media>,
     /// 整组共用一段标题。
     pub caption: Option<Text>,
-    /// 整组**共用**的等待预算。
+    /// 整组共用的等待预算。
     pub timeout_ms: u64,
+    pub reply_to_message_id: Option<i64>,
 }
 
 impl Default for SendAlbumParams {
@@ -572,19 +571,14 @@ impl Default for SendAlbumParams {
             medias: Vec::new(),
             caption: None,
             timeout_ms: DEFAULT_TIMEOUT_MS,
+            reply_to_message_id: None,
         }
     }
 }
 
 // ── 请求组装 ──────────────────────────────────────────────────────
 
-/// 组装 `sendMessage` 的参数（不含 `@type`，那是 op 侧补的）。
-///
-/// 参数名以真 `td_api.tl` 为准（`sendMessage chat_id topic_id reply_to options
-/// reply_markup input_message_content`）。这里只填 `chat_id` + `input_message_content`：
-///
-/// - **不发 `reply_to`**（不引用原消息，用户明确要求）；
-/// - **没有顶层 `caption`**，它在内容类型里（见 [`content_json`]）。
+/// 组装 sendMessage 参数；按需附带回复对象和内联键盘。
 pub fn send_params(
     chat_id: i64,
     params: &SendMessageParams,
@@ -596,7 +590,20 @@ pub fn send_params(
         "input_message_content".to_owned(),
         message_content(params, render),
     );
+    if let Some(message_id) = params.reply_to_message_id {
+        payload.insert("reply_to".to_owned(), reply_to_json(message_id));
+    }
+    if let Some(markup) = &params.reply_markup {
+        payload.insert("reply_markup".to_owned(), markup.clone());
+    }
     Value::Object(payload)
+}
+
+pub fn reply_to_json(message_id: i64) -> Value {
+    json!({
+        "@type": "inputMessageReplyToMessage",
+        "message_id": message_id,
+    })
 }
 
 /// 文本 + 媒体 → `InputMessageContent`（两者都空时按空文本处理，TDLib 会拒绝）。
@@ -623,7 +630,7 @@ fn media_with_caption(media: &Media, text: Option<&Text>) -> Media {
     }
 }
 
-/// 组装 `sendMessageAlbum` 的参数。
+/// 组装 sendMessageAlbum 参数。
 pub fn album_params(
     chat_id: i64,
     params: &SendAlbumParams,
@@ -644,6 +651,9 @@ pub fn album_params(
     let mut payload = Map::new();
     payload.insert("chat_id".to_owned(), json!(chat_id));
     payload.insert("input_message_contents".to_owned(), Value::Array(contents));
+    if let Some(message_id) = params.reply_to_message_id {
+        payload.insert("reply_to".to_owned(), reply_to_json(message_id));
+    }
     Value::Object(payload)
 }
 

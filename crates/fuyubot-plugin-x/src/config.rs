@@ -73,7 +73,7 @@ pub struct Config {
     pub text_chunk: usize,
     /// 发送的等待预算。
     pub send_timeout_ms: u64,
-    /// 是否把帖子渲染成 X 风格卡片图（图片最多两张，视频只画封面）。
+    /// 是否把帖子渲染成 X 风格卡片图（多图为横向行，视频只画封面）。
     pub image_card: bool,
     /// 出图失败 / 没有 html2img 时是否补发纯文本。
     pub fallback_text: bool,

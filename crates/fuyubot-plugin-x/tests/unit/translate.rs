@@ -1,18 +1,45 @@
 use super::*;
 
 #[test]
-fn parses_google_segments() {
-    let body = r#"[[["改完 DNS 就能绕过限制","just changed...",null,null,10],["。","",null,null,3]],null,"en"]"#;
-    assert_eq!(parse(body).unwrap(), "改完 DNS 就能绕过限制。");
+fn parses_fxtwitter_grok_translation() {
+    let value = serde_json::json!({
+        "code": 200,
+        "tweet": {
+            "translation": {
+                "text": "阿丽娜·克洛弗 / Alina Clover",
+                "source_lang": "ja",
+                "target_lang": "zh-cn",
+                "provider": "grok"
+            }
+        }
+    });
+    assert_eq!(parse(&value).unwrap(), "阿丽娜·克洛弗 / Alina Clover");
 }
 
 #[test]
-fn rejects_bad_payloads() {
-    assert!(parse("<html>").is_err());
-    assert!(parse("[]").is_err());
+fn rejects_missing_or_failed_translation() {
+    assert!(parse(&serde_json::json!({})).is_err());
+    assert!(
+        parse(&serde_json::json!({ "code": 200, "tweet": { "translation": { "text": " " } } }))
+            .is_err()
+    );
+    let error = parse(&serde_json::json!({ "code": 404, "message": "NOT_FOUND" })).unwrap_err();
+    assert!(error.contains("NOT_FOUND"), "{error}");
 }
 
 #[test]
-fn encodes_query_text() {
-    assert_eq!(encode("a b/你"), "a%20b%2F%E4%BD%A0");
+fn translation_url_uses_configured_instance_and_zh_suffix() {
+    let post = crate::model::from_tweet(&serde_json::json!({
+        "id": "2126840296675885102",
+        "author": { "screen_name": "jack" }
+    }))
+    .unwrap();
+    let config = Config {
+        api_base: "https://api.fxtwitter.com/".to_owned(),
+        ..Config::default()
+    };
+    assert_eq!(
+        translation_url(&config, &post),
+        "https://api.fxtwitter.com/jack/status/2126840296675885102/zh"
+    );
 }

@@ -12,6 +12,76 @@ fn parse(text: &str) -> Post {
 }
 
 #[test]
+fn quote_payload_is_parsed_one_level_deep() {
+    let tweet = serde_json::json!({
+        "id": "100",
+        "text": "主帖",
+        "author": { "name": "主帖作者", "screen_name": "main" },
+        "quote": {
+            "id": "200",
+            "text": "引用正文",
+            "author": { "name": "引用作者", "screen_name": "quoted" },
+            "quote": { "id": "300", "text": "不再展开" }
+        }
+    });
+    let post = from_tweet(&tweet).expect("解析主帖");
+    let quoted = post.quoted.expect("应有引用帖");
+    assert_eq!(quoted.id, "200");
+    assert_eq!(quoted.text, "引用正文");
+    assert_eq!(quoted.author.screen_name, "quoted");
+    assert!(quoted.quoted.is_none(), "引用卡不递归展开");
+}
+
+#[test]
+fn unavailable_quote_does_not_drop_the_main_post() {
+    let tweet = serde_json::json!({
+        "id": "100",
+        "text": "主帖仍在",
+        "quote": { "__typename": "TweetTombstone" }
+    });
+    let post = from_tweet(&tweet).expect("主帖应可解析");
+    assert_eq!(post.text, "主帖仍在");
+    assert!(post.quoted.is_none());
+}
+
+#[test]
+fn pcf_labels_accept_only_the_three_official_categories() {
+    for (value, expected) in [
+        ("Parody", PcfLabel::Parody),
+        ("Commentary", PcfLabel::Commentary),
+        ("Fan", PcfLabel::Fan),
+    ] {
+        let tweet = serde_json::json!({
+            "id": "1",
+            "author": {
+                "screen_name": "pcf",
+                "parody_commentary_fan_label": value
+            }
+        });
+        assert_eq!(from_tweet(&tweet).unwrap().author.pcf_label, Some(expected));
+    }
+    for value in [
+        serde_json::Value::Null,
+        serde_json::json!("None"),
+        serde_json::json!("Government"),
+    ] {
+        let tweet = serde_json::json!({
+            "id": "1",
+            "author": {
+                "screen_name": "pcf",
+                "parody_commentary_fan_label": value
+            }
+        });
+        assert_eq!(from_tweet(&tweet).unwrap().author.pcf_label, None);
+    }
+    let tweet = serde_json::json!({
+        "id": "1",
+        "author": { "screen_name": "official", "identity_labels": ["Fan"] }
+    });
+    assert_eq!(from_tweet(&tweet).unwrap().author.pcf_label, None);
+}
+
+#[test]
 fn article_payload_becomes_a_readable_post() {
     let post = parse(ARTICLE);
     assert_eq!(post.id, "2007184284944322584");

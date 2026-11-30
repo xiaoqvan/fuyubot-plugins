@@ -56,8 +56,10 @@ fn picks_the_first_x_link_in_a_message() {
 fn message_of_reads_text_and_flags() {
     let update = json!({
         "message": {
+            "id": 77,
             "chat_id": 42,
             "is_outgoing": true,
+            "sender_id": { "@type": "messageSenderUser", "user_id": 123 },
             "content": {
                 "@type": "messageText",
                 "text": { "@type": "formattedText", "text": "hello https://x.com/a/status/1" }
@@ -65,7 +67,9 @@ fn message_of_reads_text_and_flags() {
         }
     });
     let message = message_of(&update).expect("应解析出消息");
+    assert_eq!(message.id, 77);
     assert_eq!(message.chat_id, 42);
+    assert_eq!(message.sender_user_id, Some(123));
     assert!(message.is_outgoing);
     assert!(message.command.is_none());
     assert_eq!(

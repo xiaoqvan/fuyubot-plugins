@@ -55,13 +55,52 @@ fn album_params_carry_every_item_and_one_caption() {
         ],
         caption: Some(Text::html("<b>标题</b>")),
         timeout_ms: 1000,
+        reply_to_message_id: Some(77),
     };
     let render = |text: &Text| text_json(text);
     let args = album_params(-100, &params, &render);
     assert_eq!(args["chat_id"], json!(-100));
+    assert_eq!(
+        args["reply_to"]["@type"],
+        json!("inputMessageReplyToMessage")
+    );
+    assert_eq!(args["reply_to"]["message_id"], json!(77));
     let contents = args["input_message_contents"].as_array().expect("应是数组");
     assert_eq!(contents.len(), 2);
     for content in contents {
         assert_eq!(content["caption"]["parse_mode"], json!("html"));
     }
+}
+
+#[test]
+fn send_params_carry_reply_and_inline_keyboard() {
+    let params = SendMessageParams {
+        text: Some(Text::plain("正文")),
+        reply_to_message_id: Some(77),
+        reply_markup: Some(json!({
+            "@type": "replyMarkupInlineKeyboard",
+            "rows": [[{
+                "@type": "inlineKeyboardButton",
+                "text": "即时预览",
+                "url": "https://i.fxtwitter.com/a/status/1"
+            }]]
+        })),
+        ..Default::default()
+    };
+    let render = |text: &Text| text_json(text);
+    let args = send_params(42, &params, &render);
+    assert_eq!(args["reply_to"]["message_id"], json!(77));
+    assert_eq!(
+        args["reply_markup"]["rows"][0][0]["url"],
+        json!("https://i.fxtwitter.com/a/status/1")
+    );
+}
+
+#[test]
+fn default_send_params_omit_reply_and_markup() {
+    let params = SendMessageParams::text("正文");
+    let render = |text: &Text| text_json(text);
+    let args = send_params(42, &params, &render);
+    assert!(args.get("reply_to").is_none());
+    assert!(args.get("reply_markup").is_none());
 }

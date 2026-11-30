@@ -1,6 +1,6 @@
 use super::*;
 use crate::article::Block;
-use crate::model::{Author, Media as PostMedia, MediaKind};
+use crate::model::{Author, Media as PostMedia, MediaKind, PcfLabel};
 
 fn post(text: &str) -> Post {
     Post {
@@ -15,10 +15,12 @@ fn post(text: &str) -> Post {
             screen_name: "author".to_owned(),
             avatar_url: String::new(),
             verified: false,
+            pcf_label: None,
         },
         article: None,
         media: Vec::new(),
         metrics: Default::default(),
+        quoted: None,
     }
 }
 
@@ -176,10 +178,21 @@ fn card_puts_the_handle_below_the_name() {
 }
 
 #[test]
-fn card_shows_translate_only_for_foreign_posts() {
+fn card_menu_has_grok_icon_before_vertical_dots() {
+    let html = card_html(&post("正文"), &Config::default());
+    let top = html.find("class=\"top\"").expect("右上角容器");
+    let grok = html.find("class=\"grok-menu\"").expect("Grok 图标");
+    let menu = html.find("class=\"menu\"").expect("三个点");
+    assert!(top < grok && grok < menu, "{html}");
+    assert!(html.contains("M12 5a2 2 0 1 1-4 0"), "{html}");
+    assert!(!html.contains("M14 12a2 2 0 1 1-4 0"), "{html}");
+}
+
+#[test]
+fn card_does_not_show_a_dead_translate_button_without_translation() {
     let mut english = post("hello");
     english.lang = "en".to_owned();
-    assert!(card_html(&english, &Config::default()).contains("显示翻译"));
+    assert!(!card_html(&english, &Config::default()).contains("显示翻译"));
 
     let chinese = post("你好");
     assert!(!card_html(&chinese, &Config::default()).contains("显示翻译"));
@@ -243,11 +256,14 @@ fn card_footer_accepts_inline_avatar_svg() {
 }
 
 #[test]
-fn translation_header_follows_the_post_language() {
+fn translation_header_uses_grok_icon_without_grok_text() {
     let mut japanese = post("こんにちは");
     japanese.lang = "ja".to_owned();
     let html = card_html_with_translation(&japanese, &Config::default(), Some("你好"));
+    assert!(html.contains("viewBox=\"0 0 24 24\""), "{html}");
     assert!(html.contains("翻译自 日语"), "{html}");
+    assert!(html.contains("原文对照"), "{html}");
+    assert!(!html.contains("Grok 翻译自"), "{html}");
     assert_eq!(language_name("ja-JP"), "日语");
     assert_eq!(language_name("en"), "英语");
 }
@@ -258,10 +274,11 @@ fn translated_card_keeps_original_for_comparison() {
     english.lang = "en".to_owned();
     let html = card_html_with_translation(&english, &Config::default(), Some("你好"));
     assert!(html.contains("翻译自 英语"), "{html}");
-    assert!(html.contains("原文对照"), "{html}");
-    assert!(html.contains(">hello<"), "{html}");
-    assert!(html.contains("你好"), "{html}");
-    assert!(!html.contains("显示翻译"), "{html}");
+    assert!(html.contains("原文对照"));
+    assert!(!html.contains("Grok 翻译自"), "{html}");
+    assert!(html.contains(">hello<"));
+    assert!(html.contains("你好"));
+    assert!(!html.contains("显示翻译"));
 }
 
 fn media(url: &str, kind: MediaKind, thumbnail: Option<&str>) -> PostMedia {
@@ -278,7 +295,7 @@ fn media(url: &str, kind: MediaKind, thumbnail: Option<&str>) -> PostMedia {
 }
 
 #[test]
-fn card_embeds_at_most_two_images() {
+fn card_keeps_multi_image_row_and_pagination() {
     let mut post = post("正文");
     post.media = vec![
         media("https://pbs.twimg.com/a.jpg", MediaKind::Photo, None),
@@ -286,9 +303,114 @@ fn card_embeds_at_most_two_images() {
         media("https://pbs.twimg.com/c.jpg", MediaKind::Photo, None),
     ];
     let html = card_html(&post, &Config::default());
-    assert!(html.contains("a.jpg"), "{html}");
-    assert!(html.contains("b.jpg"));
-    assert!(!html.contains("c.jpg"));
+    for image in ["a.jpg", "b.jpg", "c.jpg"] {
+        assert!(html.contains(image), "{html}");
+    }
+    assert!(html.contains("class=\"media-dot active\""), "{html}");
+    assert!(html.contains("alt=\"图片 1\""), "{html}");
+    assert!(html.contains("alt=\"图片 2\""), "{html}");
+    assert!(!html.contains("width:45.8%"));
+}
+
+fn sized_media(url: &str, width: i32, height: i32) -> PostMedia {
+    PostMedia {
+        kind: MediaKind::Photo,
+        url: url.to_owned(),
+        thumbnail: None,
+        gif: false,
+        width,
+        height,
+        duration: 0,
+        alt: None,
+    }
+}
+
+fn shot_widths(html: &str) -> Vec<f32> {
+    html.split("class=\"shot\"")
+        .skip(1)
+        .filter_map(|tail| {
+            let style = tail.split('>').next()?;
+            let width = style.split("width:").nth(1)?.split(';').next()?;
+            width.trim_end_matches("px").parse().ok()
+        })
+        .collect()
+}
+
+#[test]
+fn two_images_use_their_real_aspect_ratios() {
+    let mut post = post("正文");
+    post.media = vec![
+        sized_media("https://pbs.twimg.com/portrait.jpg", 309, 452),
+        sized_media("https://pbs.twimg.com/landscape.jpg", 663, 453),
+    ];
+    let html = card_html(&post, &Config::default());
+    let widths = shot_widths(&html);
+    assert_eq!(widths.len(), 2, "{html}");
+    assert!(widths[1] > widths[0] * 1.8, "{widths:?}");
+    assert!(
+        (widths[0] + widths[1] + 4.0 - 480.0).abs() < 0.2,
+        "{widths:?}"
+    );
+}
+
+#[test]
+fn four_portraits_stay_separate_in_a_swipe_row() {
+    let mut post = post("正文");
+    post.media = vec![
+        sized_media("https://pbs.twimg.com/1.jpg", 1179, 1558),
+        sized_media("https://pbs.twimg.com/2.jpg", 1179, 1570),
+        sized_media("https://pbs.twimg.com/3.jpg", 1179, 1552),
+        sized_media("https://pbs.twimg.com/4.jpg", 1179, 1561),
+    ];
+    let html = card_html(&post, &Config::default());
+    for image in ["1.jpg", "2.jpg", "3.jpg", "4.jpg"] {
+        assert!(html.contains(image), "{html}");
+    }
+    assert_eq!(html.matches("<span class=\"media-dot").count(), 4, "{html}");
+}
+
+#[test]
+fn single_portrait_is_height_limited_without_becoming_wide() {
+    let mut post = post("正文");
+    post.media = vec![sized_media("https://pbs.twimg.com/tall.jpg", 900, 1600)];
+    let html = card_html(&post, &Config::default());
+    assert!(html.contains("height:510px"), "{html}");
+    assert!(html.contains("width:382.5px"), "{html}");
+}
+
+#[test]
+fn quoted_post_is_rendered_below_the_main_media() {
+    let mut quoted = post("这是引用正文");
+    quoted.author.name = "引用作者".to_owned();
+    quoted.author.screen_name = "quoted_author".to_owned();
+    quoted.author.avatar_url = "https://pbs.twimg.com/quoted-avatar.jpg".to_owned();
+    quoted.url = "https://x.com/quoted_author/status/2".to_owned();
+    let mut main = post("主帖正文");
+    main.media = vec![media(
+        "https://pbs.twimg.com/main.jpg",
+        MediaKind::Photo,
+        None,
+    )];
+    main.quoted = Some(Box::new(quoted));
+    let html = card_html(&main, &Config::default());
+    let media = html.find("main.jpg").expect("主帖媒体");
+    let quote = html.find("class=\"quote\"").expect("引用卡");
+    let meta = html.find("class=\"meta\"").expect("时间戳");
+    assert!(media < quote && quote < meta, "{html}");
+    assert!(html.contains("这是引用正文"));
+    assert!(html.contains("@quoted_author"));
+    assert!(html.contains("alt=\"头像\""), "{html}");
+}
+
+#[test]
+fn pcf_label_sits_between_name_and_handle() {
+    let mut post = post("正文");
+    post.author.pcf_label = Some(PcfLabel::Commentary);
+    let html = card_html(&post, &Config::default());
+    let name = html.find("class=\"name\"").expect("名字");
+    let label = html.find("评论账号").expect("PCF 标签");
+    let handle = html.find("class=\"handle\"").expect("handle");
+    assert!(name < label && label < handle, "{html}");
 }
 
 #[test]
@@ -329,7 +451,7 @@ fn card_marks_video_with_play_and_gif_with_badge() {
 }
 
 #[test]
-fn card_uses_video_cover_and_link_only_caption() {
+fn card_uses_video_cover_and_no_text_caption() {
     let mut post = post("正文");
     post.media = vec![media(
         "https://video.twimg.com/x.mp4",
@@ -337,9 +459,8 @@ fn card_uses_video_cover_and_link_only_caption() {
         Some("https://pbs.twimg.com/cover.jpg"),
     )];
     let html = card_html(&post, &Config::default());
-    assert!(html.contains("cover.jpg"), "{html}");
-    assert!(!html.contains("x.mp4"));
-    assert_eq!(card_caption(&post), "https://x.com/i/status/1");
+    assert!(html.contains("class=\"play\""), "{html}");
+    assert!(html.contains("cover.jpg"));
 }
 
 #[test]

@@ -15,7 +15,7 @@
 use crate::article::{Block, BlockKind, Run};
 use crate::config::Config;
 use crate::log;
-use crate::model::{Media, Post};
+use crate::model::Post;
 
 /// Telegram 单条消息的硬上限。
 pub const TELEGRAM_LIMIT: usize = 4096;
@@ -320,6 +320,9 @@ pub fn header(post: &Post) -> String {
     if !post.author.name.is_empty() {
         meta.push(escape(&post.author.name));
     }
+    if let Some(label) = post.author.pcf_label {
+        meta.push(escape(label.text()));
+    }
     let handle = post.author.handle();
     if !handle.is_empty() {
         meta.push(format!(
@@ -454,12 +457,13 @@ body {
   font-size: 16px; line-height: 21px; color: $MUTED;
   white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
 }
-.translate {
-  display: flex; flex-direction: row; align-items: center; margin-top: 4px;
-  color: $ACCENT; font-size: 14px; line-height: 18px;
+.identity-label {
+  font-size: 14px; line-height: 18px; color: $MUTED;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
 }
-.translate svg { width: 17px; height: 17px; margin-right: 4px; }
 .top { display: flex; flex-direction: row; align-items: center; flex-grow: 0; flex-shrink: 0; margin-left: 8px; }
+.grok-menu { display: flex; width: 18px; height: 18px; margin-right: 10px; color: $MUTED; }
+.grok-menu svg { width: 18px; height: 18px; }
 .menu { display: flex; width: 16px; height: 16px; }
 .menu svg { width: 16px; height: 16px; }
 .title { font-size: 23px; line-height: 28px; font-weight: 700; margin: 12px 0 2px; color: $FG; }
@@ -478,6 +482,29 @@ body {
 .body .embed { margin: 0 0 12px; padding: 10px 12px; border: 1px solid $LINE; border-radius: 12px; }
 .body .embed-label { font-size: 13px; line-height: 16px; color: $MUTED; }
 .body .embed-url { font-size: 14px; line-height: 18px; color: $ACCENT; margin-top: 2px; }
+.quote {
+  margin-top: 12px; padding: 12px; border: 1px solid $LINE; border-radius: 16px;
+  overflow: hidden; background: $BG;
+}
+.quote-head { display: flex; flex-direction: row; align-items: flex-start; }
+.quote-avatar {
+  position: relative; width: 22px; height: 22px; border-radius: 11px; margin-right: 8px;
+  background: $SOFT; color: $MUTED; font-size: 12px; font-weight: 700;
+  line-height: 22px; text-align: center; overflow: hidden; flex-grow: 0; flex-shrink: 0;
+}
+.quote-avatar img { position: absolute; left: 0; top: 0; width: 22px; height: 22px; border-radius: 11px; }
+.quote-who { flex-grow: 1; flex-shrink: 1; min-width: 0; }
+.quote .name-row { line-height: 20px; }
+.quote .name { font-size: 15px; line-height: 20px; }
+.quote .badge { width: 17px; height: 17px; }
+.quote .handle, .quote .identity-label { font-size: 14px; line-height: 18px; }
+.quote-body { font-size: 15px; line-height: 21px; color: $FG; margin-top: 4px; }
+.quote-body p { margin: 0 0 8px; white-space: pre-wrap; }
+.quote-body h2 { font-size: 17px; line-height: 22px; font-weight: 700; margin: 8px 0 6px; }
+.quote-body h3 { font-size: 16px; line-height: 20px; font-weight: 700; margin: 8px 0 4px; }
+.quote-body a { color: $ACCENT; text-decoration: none; }
+.quote .media { margin-top: 8px; }
+.quote .shot { border-radius: 12px; }
 .more { color: $MUTED; }
 .translation { margin-top: 12px; padding-top: 12px; border-top: 1px solid $LINE; }
 .translation-head {
@@ -492,9 +519,17 @@ body {
 .meta { margin-top: 12px; font-size: 15px; line-height: 20px; color: $MUTED; }
 .views { font-size: 14px; line-height: 16px; }
 .views b { color: $FG; font-weight: 700; }
-.media { display: flex; flex-direction: row; justify-content: space-between; margin-top: 12px; }
-.media.single { justify-content: flex-start; }
-.shot { position: relative; overflow: hidden; border-radius: 16px; border: 1px solid $LINE; background: $SOFT; }
+.media {
+  position: relative; display: block; width: 100%;
+  overflow: hidden; margin-top: 12px;
+}
+.shot {
+  position: absolute; top: 0; overflow: hidden; border-radius: 16px;
+  border: 1px solid $LINE; background: $SOFT;
+}
+.media-dots { display: flex; flex-direction: row; align-items: center; justify-content: center; margin-top: 6px; }
+.media-dot { width: 5px; height: 5px; border-radius: 3px; margin: 0 2px; background: $LINE; }
+.media-dot.active { background: $ACCENT; }
 .shot img { display: block; width: 100%; height: 100%; object-fit: cover; }
 .play {
   position: absolute; left: 50%; top: 50%; width: 52px; height: 52px;
@@ -527,7 +562,7 @@ pub fn card_html(post: &Post, config: &Config) -> String {
     card_html_with_translation(post, config, None)
 }
 
-/// 带机翻的卡片：`translation` 有值时画「谷歌翻译」块，不再画「显示翻译」入口。
+/// 带 FxTwitter / Grok 译文的卡片；没有译文时只画原文。
 pub fn card_html_with_translation(
     post: &Post,
     config: &Config,
@@ -569,7 +604,6 @@ pub fn card_html_with_footer(
         escape(&post.author.name)
     };
     let handle = escape(&post.author.handle());
-    let show_translate = crate::translate::needs(post) && translation.is_none();
     let initial = post
         .author
         .name
@@ -599,15 +633,19 @@ pub fn card_html_with_footer(
         html.push_str(VERIFIED_BADGE);
     }
     html.push_str("</div>");
+    if let Some(label) = post.author.pcf_label {
+        html.push_str("<div class=\"identity-label\">");
+        html.push_str(label.text());
+        html.push_str("</div>");
+    }
     if !handle.is_empty() {
         html.push_str("<div class=\"handle\">");
         html.push_str(&handle);
         html.push_str("</div>");
     }
-    if show_translate {
-        html.push_str(&translate_row());
-    }
-    html.push_str("</div><div class=\"top\"><span class=\"menu\">");
+    html.push_str("</div><div class=\"top\"><span class=\"grok-menu\">");
+    html.push_str(GROK_ICON);
+    html.push_str("</span><span class=\"menu\">");
     html.push_str(&more_icon(palette[2]));
     html.push_str("</span></div></div>");
 
@@ -620,11 +658,7 @@ pub fn card_html_with_footer(
         }
     }
 
-    html.push_str("<div class=\"body\"");
-    if show_translate {
-        html.push_str(" style=\"margin-top:0;\"");
-    }
-    html.push('>');
+    html.push_str("<div class=\"body\">");
     html.push_str(&card_body(post, config.card_max_chars));
     html.push_str("</div>");
     if let Some(text) = translation
@@ -636,7 +670,10 @@ pub fn card_html_with_footer(
         html.push_str(&linkify(text));
         html.push_str("</div></div>");
     }
-    html.push_str(&card_media(post));
+    html.push_str(&card_media_at(post, config.card_width as f32, false));
+    if let Some(quoted) = post.quoted.as_deref() {
+        html.push_str(&card_quoted(quoted, config.card_width as f32));
+    }
     html.push_str(&card_meta(post));
     html.push_str(&action_bar(post, palette[2]));
     html.push_str("</div>");
@@ -664,17 +701,10 @@ pub fn card_html_with_footer(
     html
 }
 
-/// 卡片里的媒体预览：最多两张；视频用封面，图片用原图。
-fn card_media(post: &Post) -> String {
+fn card_media_at(post: &Post, card_width: f32, quoted: bool) -> String {
     let media = post.media_for_send();
-    let previews: Vec<&Media> = media.iter().take(2).collect();
-    if previews.is_empty() {
-        return String::new();
-    }
-
-    let single = previews.len() == 1;
-    let mut images: Vec<(String, f32, f32, bool, bool)> = Vec::new();
-    for media in &previews {
+    let mut previews: Vec<(String, f32, bool, bool)> = Vec::new();
+    for media in media.iter().take(20) {
         let url: &str = if media.is_video() || media.gif {
             match media.thumbnail.as_deref() {
                 Some(url) if !url.is_empty() => url,
@@ -683,43 +713,77 @@ fn card_media(post: &Post) -> String {
         } else {
             media.url.as_str()
         };
-        let (mut width, mut height) = (if single { 450.0 } else { 220.0 }, 260.0);
-        if media.width > 0 && media.height > 0 {
-            let ratio = media.width as f32 / media.height as f32;
-            height = width / ratio;
-            if single && height > 460.0 {
-                // 竖图不裁成宽幅：限高之后把宽度收窄，像 X 那样靠左。
-                height = 460.0;
-                width = (height * ratio).round();
-            } else if !single && height > 520.0 {
-                // 两张图按窄半宽保留比例；特别高的图才限高裁切。
-                height = 520.0;
-            }
-        }
-        images.push((escape_attr(url), width, height, media.is_video(), media.gif));
+        let aspect = if media.width > 0 && media.height > 0 {
+            media.width as f32 / media.height as f32
+        } else {
+            1.5
+        };
+        previews.push((
+            escape_attr(url),
+            if aspect.is_finite() {
+                aspect.max(0.1)
+            } else {
+                1.5
+            },
+            media.is_video(),
+            media.gif,
+        ));
     }
-    if images.is_empty() {
+    if previews.is_empty() {
         return String::new();
     }
 
-    // 两张图共用同一个高度，避免一高一矮；object-fit 负责裁切。
-    let height = images.iter().map(|item| item.2).fold(0.0, f32::max);
-    let mut html = if single {
-        String::from("<div class=\"media single\">")
+    let available = if quoted {
+        (card_width - 58.0).max(1.0)
     } else {
-        String::from("<div class=\"media\">")
+        (card_width - 32.0).max(1.0)
     };
-    for (url, width, _, video, gif) in &images {
-        html.push_str("<div class=\"shot\" style=\"");
-        if single {
-            html.push_str(&format!("width:{width}px;"));
+    let single = previews.len() == 1;
+    let aspects: Vec<f32> = previews.iter().map(|item| item.1).collect();
+    let (height, widths, scrolls) = if single {
+        let aspect = aspects[0].clamp(0.75, 5.0);
+        let width = if aspect < 1.0 {
+            available.min(510.0 * aspect)
         } else {
-            html.push_str("width:45.8%;");
-        }
-        html.push_str(&format!("height:{height}px;\">"));
-        html.push_str("<img src=\"");
+            available
+        };
+        (width / aspect, vec![width], false)
+    } else {
+        let row = media_row_layout(&aspects);
+        let height = row.ratio * available + row.offset;
+        let shown: Vec<f32> = aspects
+            .iter()
+            .map(|aspect| (row.ratio * aspect).min(MEDIA_MAX_ITEM) / row.ratio)
+            .collect();
+        let total: f32 = shown.iter().sum::<f32>() * row.ratio;
+        (
+            height,
+            shown.into_iter().map(|aspect| aspect * height).collect(),
+            total > 1.000001,
+        )
+    };
+
+    let class = if single { "media single" } else { "media" };
+    let mut html = String::from("<div class=\"");
+    html.push_str(class);
+    html.push_str("\" style=\"width:");
+    html.push_str(&css_number(available));
+    html.push_str("px;height:");
+    html.push_str(&css_number(height));
+    html.push_str("px;\">");
+    let mut left = 0.0;
+    for (index, ((url, _, video, gif), width)) in previews.iter().zip(widths).enumerate() {
+        html.push_str("<div class=\"shot\" style=\"left:");
+        html.push_str(&css_number(left));
+        html.push_str("px;width:");
+        html.push_str(&css_number(width));
+        html.push_str("px;height:");
+        html.push_str(&css_number(height));
+        html.push_str("px;\"><img src=\"");
         html.push_str(url);
-        html.push_str("\" alt=\"\">");
+        html.push_str("\" alt=\"图片 ");
+        html.push_str(&(index + 1).to_string());
+        html.push_str("\">");
         if *video {
             html.push_str("<div class=\"play\">");
             html.push_str(PLAY_ICON);
@@ -729,14 +793,214 @@ fn card_media(post: &Post) -> String {
             html.push_str("<div class=\"gif\">GIF</div>");
         }
         html.push_str("</div>");
+        left += width + MEDIA_GAP;
     }
+    html.push_str("</div>");
+    if !single && scrolls {
+        html.push_str("<div class=\"media-dots\">");
+        for index in 0..previews.len() {
+            html.push_str(if index == 0 {
+                "<span class=\"media-dot active\"></span>"
+            } else {
+                "<span class=\"media-dot\"></span>"
+            });
+        }
+        html.push_str("</div>");
+    }
+    html
+}
+
+/// 引用卡只展开一层：作者、正文和媒体，不递归画引用卡 / 操作栏。
+fn card_quoted(post: &Post, card_width: f32) -> String {
+    let name = if post.author.name.is_empty() {
+        escape(&post.author.screen_name)
+    } else {
+        escape(&post.author.name)
+    };
+    let handle = escape(&post.author.handle());
+    let initial = post
+        .author
+        .name
+        .chars()
+        .next()
+        .or_else(|| post.author.screen_name.chars().next())
+        .map(|ch| escape(&ch.to_uppercase().collect::<String>()))
+        .unwrap_or_else(|| "X".to_owned());
+    let mut html =
+        String::from("<div class=\"quote\"><div class=\"quote-head\"><div class=\"quote-avatar\">");
+    html.push_str(&initial);
+    if !post.author.avatar_url.is_empty() {
+        html.push_str("<img src=\"");
+        html.push_str(&escape_attr(&post.author.avatar_url));
+        html.push_str("\" alt=\"头像\">");
+    }
+    html.push_str("</div><div class=\"quote-who\"><div class=\"name-row\"><span class=\"name\">");
+    html.push_str(&name);
+    html.push_str("</span>");
+    if post.author.verified {
+        html.push_str(VERIFIED_BADGE);
+    }
+    html.push_str("</div>");
+    if let Some(label) = post.author.pcf_label {
+        html.push_str("<div class=\"identity-label\">");
+        html.push_str(label.text());
+        html.push_str("</div>");
+    }
+    if !handle.is_empty() {
+        html.push_str("<div class=\"handle\">");
+        html.push_str(&handle);
+        html.push_str("</div>");
+    }
+    html.push_str("</div></div><div class=\"quote-body\">");
+    html.push_str(&card_body(post, 1200));
+    html.push_str("</div>");
+    html.push_str(&card_media_at(post, card_width, true));
     html.push_str("</div>");
     html
 }
 
-/// 卡片消息的配文：图片已经把内容画进去了，只留原文链接。
-pub fn card_caption(post: &Post) -> String {
-    escape(&post.url)
+fn css_number(value: f32) -> String {
+    let text = format!("{value:.2}");
+    text.trim_end_matches('0').trim_end_matches('.').to_owned()
+}
+
+const MEDIA_GAP: f32 = 4.0;
+const MEDIA_MAX_ITEM: f32 = 0.8;
+const MEDIA_BASE_HEIGHT: f32 = 0.68;
+const MEDIA_MAX_HEIGHT: f32 = 1.24446;
+const MEDIA_PEEK: f32 = 0.67;
+const MEDIA_SHY: f32 = 0.33;
+
+#[derive(Clone, Copy)]
+struct MediaRow {
+    ratio: f32,
+    offset: f32,
+}
+
+fn media_row_lower(left: MediaRow, right: MediaRow) -> MediaRow {
+    if left.ratio <= right.ratio {
+        left
+    } else {
+        right
+    }
+}
+
+fn media_row_higher(left: MediaRow, right: MediaRow) -> MediaRow {
+    if left.ratio >= right.ratio {
+        left
+    } else {
+        right
+    }
+}
+
+fn media_fit_all(aspects: &[f32]) -> Option<MediaRow> {
+    if aspects.len() < 2 {
+        return None;
+    }
+    let gaps = MEDIA_GAP * (aspects.len() - 1) as f32;
+    let mut open = aspects.to_vec();
+    let mut capped = 0.0;
+    while !open.is_empty() {
+        let height = (1.0 - capped * MEDIA_MAX_ITEM) / open.iter().sum::<f32>();
+        if height <= 0.0 {
+            return None;
+        }
+        let still: Vec<f32> = open
+            .iter()
+            .copied()
+            .filter(|aspect| height * aspect <= MEDIA_MAX_ITEM)
+            .collect();
+        if still.len() == open.len() {
+            return Some(MediaRow {
+                ratio: height,
+                offset: -gaps * height,
+            });
+        }
+        capped += (open.len() - still.len()) as f32;
+        open = still;
+    }
+    None
+}
+
+fn media_second_in_view(height: f32, aspects: &[f32]) -> f32 {
+    let first = (height * aspects[0]).min(MEDIA_MAX_ITEM);
+    let second = (height * aspects[1]).min(MEDIA_MAX_ITEM);
+    if second <= 0.0 {
+        0.0
+    } else {
+        (1.0 - first).clamp(0.0, second) / second
+    }
+}
+
+fn media_peek_height(aspects: &[f32]) -> Option<MediaRow> {
+    let (a, b) = (aspects[0], aspects[1]);
+    let mut found: Vec<MediaRow> = Vec::new();
+    let mut add = |span: f32, width: f32| {
+        let ratio = span / width;
+        if width > 0.0 && ratio > 0.0 {
+            found.push(MediaRow {
+                ratio,
+                offset: -MEDIA_GAP * ratio,
+            });
+        }
+    };
+    let plain = 1.0 / (a + MEDIA_PEEK * b);
+    if plain * a <= MEDIA_MAX_ITEM && plain * b <= MEDIA_MAX_ITEM {
+        add(1.0, a + MEDIA_PEEK * b);
+    }
+    let first_capped = (1.0 - MEDIA_MAX_ITEM) / (MEDIA_PEEK * b);
+    if first_capped * a >= MEDIA_MAX_ITEM && first_capped * b <= MEDIA_MAX_ITEM {
+        add(1.0 - MEDIA_MAX_ITEM, MEDIA_PEEK * b);
+    }
+    let second_capped = (1.0 - MEDIA_PEEK * MEDIA_MAX_ITEM) / a;
+    if second_capped * b >= MEDIA_MAX_ITEM && second_capped * a <= MEDIA_MAX_ITEM {
+        add(1.0 - MEDIA_PEEK * MEDIA_MAX_ITEM, a);
+    }
+    found.into_iter().reduce(media_row_lower)
+}
+
+fn media_row_layout(aspects: &[f32]) -> MediaRow {
+    let top = MediaRow {
+        ratio: MEDIA_MAX_HEIGHT,
+        offset: 0.0,
+    };
+    let mut row = MediaRow {
+        ratio: MEDIA_BASE_HEIGHT,
+        offset: 0.0,
+    };
+    let fit = media_fit_all(aspects);
+    if let Some(fit) = fit
+        && fit.ratio >= row.ratio
+    {
+        row = media_row_lower(fit, top);
+    }
+    if aspects.len() == 2 {
+        if let Some(fit) = fit
+            && fit.ratio < row.ratio
+            && media_second_in_view(row.ratio, aspects) >= MEDIA_SHY
+        {
+            row = fit;
+        }
+    } else if aspects.len() > 2
+        && 1.0 - media_second_in_view(row.ratio, aspects) < MEDIA_SHY
+        && let Some(peek) = media_peek_height(aspects)
+    {
+        let cap = (MEDIA_MAX_ITEM / aspects[0]).min(MEDIA_MAX_ITEM / aspects[1]);
+        let next = media_row_lower(
+            media_row_lower(peek, top),
+            media_row_higher(
+                MediaRow {
+                    ratio: cap,
+                    offset: 0.0,
+                },
+                row,
+            ),
+        );
+        if next.ratio > row.ratio {
+            row = next;
+        }
+    }
+    row
 }
 
 /// 详情页的「显示翻译」行。
@@ -744,15 +1008,11 @@ pub fn card_caption(post: &Post) -> String {
 /// 底部署名里的插件图标（64px 裁剪后内嵌 PNG 的 SVG，避免依赖外部图床）。
 const PLUGIN_ICON: &str = include_str!("../assets/plugin-icon-inline.svg");
 
-const GOOGLE_ICON: &str = "<svg viewBox=\"0 0 48 48\" aria-hidden=\"true\"><path fill=\"#EA4335\" d=\"M24 9.5c3.54 0 6.71 1.22 9.21 3.6l6.85-6.85C35.9 2.38 30.47 0 24 0 14.62 0 6.51 5.38 2.56 13.22l7.98 6.19C12.43 13.72 17.74 9.5 24 9.5z\"/><path fill=\"#4285F4\" d=\"M46.98 24.55c0-1.57-.15-3.09-.38-4.55H24v9.02h12.94c-.58 2.96-2.26 5.48-4.78 7.18l7.73 6c4.51-4.18 7.09-10.36 7.09-17.65z\"/><path fill=\"#FBBC05\" d=\"M10.53 28.59c-.48-1.45-.76-2.99-.76-4.59s.27-3.14.76-4.59l-7.98-6.19C.92 16.46 0 20.12 0 24c0 3.88.92 7.54 2.56 10.78l7.97-6.19z\"/><path fill=\"#34A853\" d=\"M24 48c6.48 0 11.93-2.13 15.89-5.81l-7.73-6c-2.15 1.45-4.92 2.3-8.16 2.3-6.26 0-11.57-4.22-13.47-9.91l-7.98 6.19C6.51 42.62 14.62 48 24 48z\"/></svg>";
-
-fn translate_row() -> String {
-    format!("<div class=\"translate\">{GOOGLE_ICON}显示翻译</div>")
-}
+const GROK_ICON: &str = "<svg viewBox=\"0 0 24 24\" fill=\"currentColor\" aria-hidden=\"true\"><path d=\"M9.27 15.29l7.978-5.897c.391-.29.95-.177 1.137.272.98 2.369.542 5.215-1.41 7.169-1.951 1.954-4.667 2.382-7.149 1.406l-2.711 1.257c3.889 2.661 8.611 2.003 11.562-.953 2.341-2.344 3.066-5.539 2.388-8.42l.006.007c-.983-4.232.242-5.924 2.75-9.383.06-.082.12-.164.179-.248l-3.301 3.305v-.01L9.267 15.292M7.623 16.723c-2.792-2.67-2.31-6.801.071-9.184 1.761-1.763 4.647-2.483 7.166-1.425l2.705-1.25a7.808 7.808 0 00-1.829-1A8.975 8.975 0 005.984 5.83c-2.533 2.536-3.33 6.436-1.962 9.764 1.022 2.487-.653 4.246-2.34 6.022-.599.63-1.199 1.259-1.682 1.925l7.62-6.815\"/></svg>";
 
 fn translation_head(post: &Post) -> String {
     format!(
-        "<div class=\"translation-head\">{GOOGLE_ICON}<span class=\"translation-src\">翻译自 {}</span><span class=\"translation-original\">原文对照</span></div>",
+        "<div class=\"translation-head\">{GROK_ICON}<span class=\"translation-src\">翻译自 {}</span><span class=\"translation-original\">原文对照</span></div>",
         language_name(&post.lang)
     )
 }
@@ -815,10 +1075,10 @@ fn action_icon(paths: &str, color: &str) -> String {
     format!("<svg viewBox=\"0 0 24 24\" fill=\"{color}\" aria-hidden=\"true\">{paths}</svg>")
 }
 
-/// 右上角的「···」。
+/// 右上角竖向的「⋮」。
 fn more_icon(color: &str) -> String {
     format!(
-        "<svg viewBox=\"0 0 24 24\" fill=\"{color}\" aria-hidden=\"true\"><path d=\"M14 12a2 2 0 1 1-4 0 2 2 0 0 1 4 0m7 0a2 2 0 1 1-4 0 2 2 0 0 1 4 0M7 12a2 2 0 1 1-4 0 2 2 0 0 1 4 0\"/></svg>"
+        "<svg viewBox=\"0 0 24 24\" fill=\"{color}\" aria-hidden=\"true\"><path d=\"M12 5a2 2 0 1 1-4 0 2 2 0 0 1 4 0m0 7a2 2 0 1 1-4 0 2 2 0 0 1 4 0m0 7a2 2 0 1 1-4 0 2 2 0 0 1 4 0\"/></svg>"
     )
 }
 

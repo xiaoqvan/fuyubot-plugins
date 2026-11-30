@@ -159,15 +159,23 @@ impl Runtime {
         Err(CallError(format!("{code}: {message}")))
     }
 
-    /// 发一条 HTML 文本消息（不引用任何消息）。
-    pub async fn send_html(&self, chat_id: i64, html: &str) -> Result<Value, CallError> {
-        let args = json!({
+    /// 发一条 HTML 文本消息，可按需回复触发消息。
+    pub async fn send_html_with_reply(
+        &self,
+        chat_id: i64,
+        html: &str,
+        reply_to_message_id: Option<i64>,
+    ) -> Result<Value, CallError> {
+        let mut args = json!({
             "chat_id": chat_id,
             "input_message_content": {
                 "@type": "inputMessageText",
                 "text": simplify::text_json(&Text::html(html)),
             },
         });
+        if let Some(message_id) = reply_to_message_id {
+            args["reply_to"] = simplify::reply_to_json(message_id);
+        }
         self.invoke_op("send_message", args, self.config.send_timeout_ms)
             .await
     }

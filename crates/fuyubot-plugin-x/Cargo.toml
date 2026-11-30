@@ -1,7 +1,7 @@
 [package]
 name = "fuyubot-plugin-x"
 description = "FuyuBot X 文章解析插件：/x 命令 + 聊天里自动识别 X/Twitter 链接，发图片 / 视频（相册每 10 个一组），纯文本文章用 html2img 出 X 风格卡片"
-version = "0.1.0"
+version = "0.1.1"
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true

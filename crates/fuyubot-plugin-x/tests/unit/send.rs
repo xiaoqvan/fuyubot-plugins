@@ -15,10 +15,59 @@ fn photo(url: &str) -> PostMedia {
 }
 
 #[test]
+fn delivery_media_appends_quote_media_after_main_media() {
+    let tweet = serde_json::json!({
+        "id": "100",
+        "text": "主帖",
+        "media": { "all": [{ "type": "photo", "url": "https://pbs.twimg.com/main.jpg", "width": 100, "height": 100 }] },
+        "quote": {
+            "id": "200",
+            "text": "引用",
+            "media": { "all": [{ "type": "photo", "url": "https://pbs.twimg.com/quoted.jpg", "width": 100, "height": 100 }] }
+        }
+    });
+    let post = crate::model::from_tweet(&tweet).expect("解析推文");
+    let media = delivery_media(&post);
+    let urls: Vec<&str> = media.iter().map(|item| item.url.as_str()).collect();
+    assert_eq!(
+        urls,
+        [
+            "https://pbs.twimg.com/main.jpg",
+            "https://pbs.twimg.com/quoted.jpg"
+        ]
+    );
+    assert_eq!(post.media_for_send().len(), 1, "主帖媒体区不重复引用图");
+}
+
+#[test]
 fn album_hard_limit_matches_telegram() {
     // Telegram 的相册只收 2..=10 项，这个常量是所有分组逻辑的依据。
     assert_eq!(ALBUM_HARD_LIMIT, 10);
     assert_eq!(crate::config::ALBUM_MAX, ALBUM_HARD_LIMIT);
+}
+
+#[test]
+fn footer_plugin_credit_mentions_fxembed() {
+    assert!(FOOTER_PLUGIN.ends_with(" • by FxEmbed"));
+}
+
+#[test]
+fn instant_preview_uses_fxtwitter_status_url() {
+    let post = crate::model::from_tweet(&serde_json::json!({
+        "id": "2127050921284915702",
+        "author": { "screen_name": "someone_else" }
+    }))
+    .unwrap();
+    assert_eq!(
+        instant_preview_url(&post),
+        "https://i.fxtwitter.com/user/status/2127050921284915702"
+    );
+    let markup = instant_preview_markup(&post);
+    assert_eq!(
+        markup["@type"],
+        serde_json::json!("replyMarkupInlineKeyboard")
+    );
+    assert_eq!(markup["rows"][0][0]["text"], serde_json::json!("即时预览"));
 }
 
 #[test]

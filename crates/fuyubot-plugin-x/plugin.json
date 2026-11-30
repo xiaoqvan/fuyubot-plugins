@@ -2,7 +2,7 @@
   "schema": 1,
   "id": "xiaoqvan.x",
   "name": "X 解析",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "kind": "native",
   "entry": "bin/fuyubot_plugin_x.dll",
   "abi": 6,
